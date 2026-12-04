@@ -10,7 +10,7 @@
  * `schemaVersion` are derived from the live schema, an agent always sees the
  * true model.
  */
-import { createA2App, createStaticView, UnsupportedFilterError } from "@a2app/adapter-core";
+import { createA2App, createStaticView, networkPolicy, UnsupportedFilterError } from "@a2app/adapter-core";
 import { serve } from "@hono/node-server";
 import { RESPONSE_ALREADY_SENT } from "@hono/node-server/utils/response";
 import { Hono } from "hono";
@@ -43,6 +43,23 @@ const manifest = JSON.parse(readFileSync(join(HERE, "manifest.json"), "utf8"));
 // always agree. PORT env overrides (`serve` passes manifest.port; `dev` a
 // hidden port), then manifest.port.
 const PORT = Number(process.env.PORT ?? manifest.port ?? 8091);
+
+// Where to listen, and the address people and agents use (A2APP_HOST,
+// A2APP_PUBLIC_URL). Loopback unless the owner says otherwise; a combination
+// that would send the agent token across a network in clear is refused here,
+// before anything is opened.
+let NETWORK;
+try {
+  NETWORK = networkPolicy({
+    host: process.env.A2APP_HOST,
+    publicUrl: process.env.A2APP_PUBLIC_URL,
+    frameAncestors: process.env.A2APP_FRAME_ANCESTORS,
+  });
+} catch (e) {
+  process.stderr.write(`${e.message}
+`);
+  process.exit(1);
+}
 
 /* ----------------------------------------------------------- persistence */
 
@@ -170,13 +187,21 @@ const binding = {
     for (const [name, def] of Object.entries(schema.entities)) {
       // module + summary travel with the entity: describe groups by module, so
       // an entity that dropped them here would have no screen to appear on.
-      out[name] = { fields: def.fields, module: def.module, ...(def.summary ? { summary: def.summary } : {}) };
+      out[name] = {
+        fields: def.fields,
+        module: def.module,
+        ...(def.summary ? { summary: def.summary } : {}),
+        ...(def.ownedBy ? { ownedBy: def.ownedBy } : {}),
+      };
     }
     return out;
   },
 
   listRecords(entity, query) {
     let items = store.list(entity);
+    // `where` comes from the adapter (a member sees only its own records), so it
+    // is applied before sorting and paging like any other constraint.
+    for (const [field, value] of Object.entries(query.where ?? {})) items = items.filter((r) => r[field] === value);
     if (query.filter) items = items.filter(matchFilter(query.filter));
     if (query.sort) {
       const desc = query.sort.startsWith("-");
@@ -226,7 +251,10 @@ const binding = {
     return runner(args, ctx, {
       store,
       /** Emit a declared event, and enqueue a task when `capability` is given. */
-      trigger: (type, payload, capability) => a2app.trigger({ type, payload: payload ?? {}, ...(capability ? { capability } : {}) }),
+      // The caller is who asked for the work, so the agent that takes the task
+      // acts as them (spec/v0_2/auth.md §6).
+      trigger: (type, payload, capability) =>
+        a2app.trigger({ type, payload: payload ?? {}, ...(capability ? { capability } : {}), principal: ctx.principal }),
     });
   },
 };
@@ -299,28 +327,42 @@ if (ENV === "live") {
 const view = createStaticView(servedPublicDir, {
   // The update watcher lives at the project root, not inside the View build: it
   // is system-owned, and the View is the agent's to rewrite entirely.
-  aliases: { "/_a2app/update.js": join(HERE, "a2app-update.js") },
+  aliases: {
+    "/_a2app/update.js": join(HERE, "a2app-update.js"),
+    // The framework's account page: sign in, invites, people, connected agents.
+    "/_a2app/account": join(HERE, "a2app-account.html"),
+  },
+  // Who may embed the app's pages: itself, and the harness pages on the
+  // viewer's machine unless A2APP_FRAME_ANCESTORS says otherwise.
+  frameAncestors: NETWORK.frameAncestors,
   fingerprintPaths: [join(HERE, "a2app.schema.mjs")],
   // An author who wants to move the marker by hand can bump manifest.appVersion.
   versionSalt: manifest.appVersion ?? "",
 });
 
 const a2app = createA2App(binding, {
-  credentials: [{ token, credentialId: "cred_local", agentName: "local", principal: "owner", scopes: ["*"] }],
+  // The app's own .agent-token is its admin credential (spec/v0_2/auth.md §2.3).
+  credentials: [{ token, credentialId: "cred_local", agentName: "local", principal: "owner", scopes: ["*"], admin: true }],
   // Re-derived per request, so it stays true for a server whose files changed
   // under it — the same "derive, do not declare" rule schemaVersion follows.
   appVersion: () => view.version(),
   operations: schema.operations ?? [],
+  // What each person may do (spec/v0_2/auth.md §3), when the schema says;
+  // every agent acting for them is limited to the same.
+  ...(schema.permissionsOf ? { permissionsOf: schema.permissionsOf } : {}),
   // The event types this app may emit. Declaring them is what keeps the
   // app→agent queue from being an open channel: `trigger` refuses a type that
   // is not here, so the set of things this app can ever ask an agent to react
   // to is fixed by its author, in code they own, rather than by whatever a
   // caller passes at the moment of firing.
   events: schema.events ?? [],
+  // What each capability's agent may do (spec/v0_2/auth.md §6.2).
+  capabilities: schema.capabilities ?? {},
   // Modules are declared in the manifest and are what describe's root level
   // lists; every entity and operation names one.
   modules: manifest.modules,
   allowedOrigins: [`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`],
+  publicUrl: NETWORK.publicUrl,
   credentialHint: "Read the app's .agent-token file (mode 0600) in the project directory.",
   // Adapter-owned state (idempotency keys, tasks, events, grants, audit) lives
   // beside the records, inside the toolkit's declared lifecycle dataDir. The
@@ -429,14 +471,18 @@ process.on("unhandledRejection", (reason) => {
   process.exit(1);
 });
 
-// Bind loopback explicitly. Binding every interface would make the app
-// reachable from the network while its own log line said localhost — and a
-// same-origin request is trusted as the owner without a credential, which
-// would make a scaffolded Agent App remotely writable by anyone who could
-// reach the port. Exposing it must be a deliberate act, hence the env var.
-const HOST = process.env.A2APP_HOST ?? "127.0.0.1";
+// Bind loopback unless the owner deliberately exposed the app (NETWORK, above):
+// a same-origin request is trusted as the owner without a credential, so an
+// app listening on the network by accident would be writable by anyone who
+// could reach the port.
+const HOST = NETWORK.host;
 const server = serve({ fetch: hono.fetch, port: PORT, hostname: HOST }, () => {
-  logLine("info", "boot", { app: manifest.name ?? manifest.id, a2appId: manifest.id, url: `http://${HOST}:${PORT}` });
+  logLine("info", "boot", {
+    app: manifest.name ?? manifest.id,
+    a2appId: manifest.id,
+    url: `http://${HOST}:${PORT}`,
+    ...(NETWORK.publicUrl ? { publicUrl: NETWORK.publicUrl } : {}),
+  });
 });
 
 // Observe (never handle) every request for the log: id, method, path, status,

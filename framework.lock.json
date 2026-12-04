@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/CraftOS-dev/Agent-App",
-  "commit": "5e9c7a1e28fd4742cbb49e49188d63031f35c145",
+  "commit": "ba5eb5ea848d90d6a3d07d25c5e5790fd5383a7d",
   "blueprint": "blueprint-react-node",
   "customisation": "Uses the standard blueprint-react-node toolkit. The app's six module declarations are preserved during import. Server and adapter are byte-identical to this pinned upstream revision.",
   "format": "0.1.0",

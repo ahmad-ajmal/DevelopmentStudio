@@ -33,7 +33,7 @@ Every file that ships on a fresh scaffold, in the order you meet them:
 | `src/App.jsx` | **YOURS** | the View logic: state machine (loading/ready/error), add/advance/delete actions, filters, the `a2app:datachange` listener, boot. |
 | `src/api.js` | **YOURS** | the one fetch wrapper — 10 s timeout, GET retry-once, readable error messages. |
 | `src/Icon.jsx` · `src/toast.jsx` · `src/ConfirmDialog.jsx` · `src/format.js` | **YOURS** | the shared pieces — icon set, `useToast`, `useConfirm` (in-app dialog, never `window.confirm`), day formatting. One impl each; compose, never re-implement. |
-| `src/updater.js` | **YOURS** | the runtime bridge to the system-owned update watcher. Keep it when you rewrite the View. |
+| `src/updater.js` | **YOURS** | the runtime bridge to the system-owned update watcher, which also follows a host's theme. Keep it when you rewrite the View. |
 | `public/tokens.css` | **YOURS** | design tokens (the kit sheet): foundation `--agent-app-*` + semantic bridge, light + dark + style packs. Re-point values; keep the NAMES stable. |
 | `public/ui.css` | **YOURS** | component styles (buttons, cards, list rows, dialog, toasts). Consumes semantic tokens only. |
 | `vite.config.js` | **YOURS** | the View build: React plugin, `dist/` output, dev-server proxy to the running app. |
@@ -43,9 +43,10 @@ Every file that ships on a fresh scaffold, in the order you meet them:
 | `reference/blueprint.md` | reference | this file — the stack map. |
 | `.gitignore` | **YOURS** | ignores `data/`, `dist/`, credentials, and framework state. Extend for your own artifacts. |
 | `package.json` | build | dependencies (react, hono, better-sqlite3, adapter-core) + scripts (`build` = vite build, `dev:ui` = vite dev server). Referenced by the pipeline. |
-| `manifest.json` | SYSTEM (hash-locked) | app identity, `modules[]`, `authMode`, `pipeline` (install/build/start/health). Change modules via the CLI, never by hand-editing a locked field. |
+| `manifest.json` | **YOURS**: `name`, `authMode`, `modules`, `appVersion`, `capabilities`; every other key hash-locked | app identity, `modules[]`, `authMode`, `pipeline` (install/build/start/health). |
 | `server.mjs` | SYSTEM (hash-locked) | the Hono server + `@a2app/adapter-core` middleware + the SQLite binding: serves the records API, identity, describe, the built View (`dist/`), and `/_a2app/update.js`. Never edit. |
-| `a2app-update.js` | SYSTEM (hash-locked) | the update watcher served at `/_a2app/update.js` — detects code vs. data staleness in an open tab. Never edit. |
+| `a2app-update.js` | SYSTEM (hash-locked) | the update watcher served at `/_a2app/update.js` — detects code vs. data staleness in an open tab, and applies the theme of a host that frames the app. Never edit. |
+| `a2app-account.html` | SYSTEM (hash-locked) | the framework's account page at `/_a2app/account`: sign in, accept an invite, people (owner), the agents acting for you. The same file in every blueprint. Never edit. |
 | `scripts/dev-prepare.mjs` | lifecycle | run by `agent-app dev`: builds a fresh, seeded SQLite store in an isolated dir. Leave it alone. |
 | `scripts/promote-apply.mjs` | lifecycle | run by `agent-app promote`: applies to live after a mandatory backup. Leave it alone. |
 | `dist/` | build output | the compiled View (`npm run build`). Git-ignored; served by `server.mjs`. Never edit by hand. |
@@ -171,6 +172,10 @@ trusted by the adapter, so the browser needs no token.
 | `PATCH /api/collections/<entity>/records/<id>` | update |
 | `DELETE /api/collections/<entity>/records/<id>` | delete |
 | `GET /api/_a2app` | identity (app name, versions) |
+| `POST /api/ops/<name>` (JSON body: the operation's params) | run a declared operation; returns its runner's result. The View's only way to queue agent work: a runner's `trigger` (see App→agent triggers) |
+| `GET /api/_a2app/whoami` | who is using the app: `principalName` and `role` of the signed-in person on a multi-user app; the owner on `authMode: none` |
+
+Call both through `api()`, like the records: `api("/api/ops/request-triage", { method: "POST", body: JSON.stringify({ task: id }) })`. A same-origin call needs no credential; on a multi-user app the person's session makes it.
 
 Always render back what the server **stored**, not what you sent. Never render an
 unbounded collection — page with `perPage`.
@@ -186,7 +191,10 @@ semantic bridge. Components consume ONLY semantic tokens (`--bg-surface`,
 `--text-primary`, `--accent-solid`, `--danger-solid`, `--focus-ring`, `--sp-*`,
 `--r-*`, `--fs-*`, `--dur-*`, …). Theme by re-pointing the foundation or picking
 a `[data-style]` pack; keep the names stable. Light and dark both resolve every
-token and hold WCAG AA. Never hardcode a value where a token exists.
+token and hold WCAG AA. Never hardcode a value where a token exists. Framed by
+a host (an agent harness that embeds the app), the update watcher sets
+`data-theme` and `data-style` on `<html>` from the host's theme as the person
+switches it; standalone, the OS scheme applies.
 
 **Realtime / staleness — `src/updater.js`** bridges to the system-owned
 watcher (`/_a2app/update.js`, a RUNTIME import the bundler must leave alone).
@@ -243,6 +251,12 @@ something — nothing is queued and no agent is ever handed it.
 - **Send ids.** The agent re-reads the record; a copy in the payload is stale by
   the time it is read, and prose there is an instruction the app does not get to
   give.
+- **The agent acts as whoever asked.** The task records the runner's caller,
+  and the bridge runs the agent with a credential for that person: it sees and
+  changes only what they could, and dies when the task ends. Say what the work
+  needs in `schema.capabilities` — `{ triage: { scopes: ["data:tasks:read",
+  "data:tasks:write"] } }` — and the credential holds no more; a capability left
+  out gets `*`, still within that person's reach.
 - An operation runner is the only firing point this blueprint offers. Record
   creation and updates go through system-owned code, so "fire when a record is
   created" is not available — model it as an operation the UI or an agent calls.
@@ -261,13 +275,77 @@ const t = await api(`/api/_a2app/tasks/${encodeURIComponent(record.agentTask)}`)
 // t.status · t.progress?.step · t.claim?.claimedAt · t.result?.summary · t.reason · t.pollAfterMs
 ```
 
-On a single-user app (`authMode: "none"`) the View needs no credential for this
-read. **On a multi-user app it answers 401.** A browser sends no `Origin` on a
-same-origin GET, so the adapter treats the read as an uncredentialled program,
-and the View has no other path to the queue yet. There, show what the agent
-writes to the record instead (a status or assignee it sets on claim and on
-finish). A 404 means the task has been pruned, so drop the indicator. Don't
-retry it.
+The View needs no credential for this read: on a single-user app it is
+trusted, and on a multi-user app the person's session makes it — a person
+reaches the tasks they asked for, and an owner every task. A 404 means the task
+has been pruned (or was never theirs), so drop the indicator. Don't retry it.
+
+Asking again needs nothing special: the same request joins its task only while
+that task is open, so once it is completed, failed or canceled, firing the same
+trigger queues a new one.
+
+## Accounts and whose records (`authMode: multi-user`)
+
+Scaffold with `--auth-mode multi-user` for an app with accounts. The adapter
+then holds the accounts and sessions itself — they are never records — and the
+View needs no auth code of its own:
+
+- **Signing in** happens on the framework's account page, `/_a2app/account`. A
+  request from the View with no session answers `401 sign_in_required`, and
+  `src/api.js` sends the person there; it sends them back afterwards.
+- **The first owner** comes from `agent-app <dir> owner`, which prints a
+  one-time setup link. Owners invite everyone else from the account page (or
+  `agent-app <dir> invite`). Nobody's password passes through the CLI or an
+  agent.
+- **Whose records.** `ownedBy: "<field>"` on an entity names a `readOnly`
+  string field the adapter fills with the creator's principal. A member then
+  lists, reads, changes and deletes only its own records (anyone else's answer
+  404); an owner sees all. The starter's `tasks` is owned by `owner`.
+- **Runners** get the caller as `ctx = { principal, role, … }` and must hold
+  themselves to the same rule for records they touch — the starter's `mine`
+  helper in `a2app.schema.mjs` is the pattern.
+
+On `authMode: none` the same code runs with one principal, `owner`: every
+record is the owner's and nothing is filtered.
+
+## Reaching the app from another machine
+
+The app listens on loopback and answers only to its own names. To let people and
+agents reach it from elsewhere, tell it the address they will use, with
+`A2APP_PUBLIC_URL`:
+
+- **Behind a TLS proxy (recommended).** Keep the default bind (`A2APP_HOST`
+  unset: loopback), put a proxy that terminates TLS in front, and serve with the
+  public address. With Caddy, which keeps the original `Host`:
+
+      crm.example.com {
+          reverse_proxy 127.0.0.1:<port>
+      }
+
+      A2APP_PUBLIC_URL=https://crm.example.com agent-app <dir> serve
+
+  An agent elsewhere then operates it as `a2app https://crm.example.com`, with
+  a credential the owner gives it.
+- **Through an SSH tunnel.** Nothing to configure: `ssh -L 9000:127.0.0.1:<port>
+  <host>`, then `a2app http://localhost:9000`. The tunnel ends on loopback, and
+  carries the token encrypted.
+- **Listening on the network directly** (`A2APP_HOST=0.0.0.0`) needs an `https`
+  `A2APP_PUBLIC_URL`; otherwise the app refuses to start, because the agent
+  token would cross the network in clear. A plain-`http` public URL is refused
+  for the same reason unless it names this machine (a tunnel).
+
+A request under any other host name is refused `403 forbidden_host`: the app
+answers only to loopback and the host of `A2APP_PUBLIC_URL`. That refusal is
+also what stops a page whose DNS re-resolves to 127.0.0.1 from reading the app.
+
+Every page of the View may be embedded (`Content-Security-Policy:
+frame-ancestors`) by the app itself and by agent harness pages on the viewer's
+own machine (`http://127.0.0.1:*`, `http://localhost:*`). `A2APP_FRAME_ANCESTORS`
+replaces those harness pages with the origins you name, space- or comma-separated
+(`https://portal.example.com https://*.corp.example.com`), or `none` for the
+app alone; an entry that is not an http(s) origin is refused at start. Behind
+an https `A2APP_PUBLIC_URL` the session cookie is `SameSite=None; Secure;
+Partitioned`, so a person stays signed in inside the page that embeds the app.
 
 ## Build, run, gate
 

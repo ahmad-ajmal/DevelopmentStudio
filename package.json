@@ -8,13 +8,13 @@
     "node": ">=22"
   },
   "dependencies": {
-    "@a2app/adapter-core": "file:vendor/a2app-adapter-core-0.1.0-alpha.0.tgz",
-    "@a2app/rules": "file:vendor/a2app-rules-0.1.0-alpha.0.tgz",
-    "@a2app/sdk": "file:vendor/a2app-sdk-0.1.0-alpha.0.tgz",
+    "@a2app/adapter-core": "file:vendor/a2app-adapter-core-0.2.1.tgz",
+    "@a2app/rules": "file:vendor/a2app-rules-0.2.1.tgz",
+    "@a2app/sdk": "file:vendor/a2app-sdk-0.2.1.tgz",
     "@hono/node-server": "^2.1.1",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
-    "agent-app-framework": "file:vendor/agent-app-framework-0.1.0-alpha.0.tgz",
+    "agent-app-framework": "file:vendor/agent-app-framework-0.2.5.tgz",
     "better-sqlite3": "^13.0.3",
     "dompurify": "3.4.17",
     "hono": "^4.13.8",
