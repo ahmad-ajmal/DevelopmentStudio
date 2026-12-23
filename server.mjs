@@ -361,15 +361,21 @@ const a2app = createA2App(binding, {
   // Modules are declared in the manifest and are what describe's root level
   // lists; every entity and operation names one.
   modules: manifest.modules,
+  // How agents reach the app, in order (manifest.json). Without `mcp` in the
+  // list the app serves no MCP endpoint; with no list it serves one.
+  ...(manifest.transports !== undefined ? { transports: manifest.transports } : {}),
   allowedOrigins: [`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`],
   publicUrl: NETWORK.publicUrl,
-  credentialHint: "Read the app's .agent-token file (mode 0600) in the project directory.",
+  credentialHint: "A credential for this app goes in X-A2App-Token: the value of A2APP_TOKEN where it is this app's, or one a person creates at /_a2app/account. The a2app CLI in the app's directory uses the app's own.",
   // Adapter-owned state (idempotency keys, tasks, events, grants, audit) lives
   // beside the records, inside the toolkit's declared lifecycle dataDir. The
   // idempotency table MUST survive a restart: a restart is exactly when a
   // retried write arrives, so an in-memory table would return a duplicate
   // record instead of the 409 the protocol promises.
   storePath: join(DATA_DIR, "a2app-state.json"),
+  // The app's manual (spec: describe/manual): AGENT_APP.md, read fresh on each
+  // request, so an edit to it is what the next agent reads.
+  manualPath: join(HERE, "AGENT_APP.md"),
 });
 
 /* ------------------------------------------------------- structured log */
@@ -447,6 +453,7 @@ hono.use("*", async (c, next) => {
     return c.json({ a2app: true, ok: false, code: "adapter_error", message: String(e?.message ?? e) }, 500);
   }
   if (reply === null) return next(); // not the adapter's route — the View's
+  if (reply.json === undefined) return c.body(null, reply.status, reply.headers ?? {}); // an answer with no body
   return c.json(reply.json, reply.status, reply.headers ?? {});
 });
 

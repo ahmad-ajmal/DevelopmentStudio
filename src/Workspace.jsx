@@ -26,30 +26,16 @@ const Diff = lazy(() =>
   import("./CodeEditor.jsx").then((m) => ({ default: m.DiffView })),
 );
 const Terminal = lazy(() => import("./TerminalPanel.jsx"));
-// These two actions are invoked only after their explicit in-app confirmation.
-const op = async (name, args = {}, timeoutMs = 30000) => {
-  const call = (approval) =>
-    api("/api/ops/" + name, {
+// The person's own calls run at once, so file-trash and checkpoint-restore are
+// invoked only after their explicit in-app confirmation.
+const op = async (name, args = {}, timeoutMs = 30000) =>
+  (
+    await api("/api/ops/" + name, {
       method: "POST",
       body: JSON.stringify(args),
-      headers: {
-        "content-type": "application/json",
-        ...(approval ? { "x-a2app-approval": approval } : {}),
-      },
       signal: AbortSignal.timeout(timeoutMs),
-    });
-  try {
-    return (await call()).result;
-  } catch (e) {
-    if (
-      e.status === 428 &&
-      e.approvalKey &&
-      ["file-trash", "checkpoint-restore"].includes(name)
-    )
-      return (await call(e.approvalKey)).result;
-    throw e;
-  }
-};
+    })
+  ).result;
 function readWorkspaceLayout() {
   try {
     return JSON.parse(localStorage.getItem("studio-layout") || "{}");
