@@ -37,7 +37,6 @@ export async function api(path, init = {}, { retryGet = true } = {}) {
       throw Object.assign(new Error(message), {
         status: res.status,
         code: json?.code,
-        approvalKey: json?.approvalKey,
       });
     }
     return json;
