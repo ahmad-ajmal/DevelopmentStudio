@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {ROOT} from '../app/config.mjs';
 import {operation,request,base} from './client.mjs';
-const op=async(n,a={})=>{try{return await operation(n,a,true);}catch(e){if(e.status!==428||!e.body?.approvalKey||!["file-trash","checkpoint-restore"].includes(n))throw e;return(await request("/api/ops/"+n,{human:true,method:"POST",headers:{"x-a2app-approval":e.body.approvalKey},body:JSON.stringify(a)})).result;}};
+const op=(n,a={})=>operation(n,a,true);
 const root=await mkdtemp(join(tmpdir(),'studio-full-workflow-'));
 const p=await op('project-create',{path:join(root,'manual-web'),kind:'empty'}),project=p.id;
 await op('file-write',{project,path:'empty.txt',text:'',create:true});assert.equal((await stat(join(p.root,'empty.txt'))).size,0);
